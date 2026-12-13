@@ -1,2 +1,10 @@
-# paceometer
-GPS-based driving pace meter
+# Paceometer
+A static, dependency-free GPS pace display. All location processing stays in the browser; no location storage, analytics, accounts or external API calls.
+
+## Deploy
+Upload the contents of this directory to a static HTTPS host (GitHub Pages, Cloudflare Pages, or similar). On Android open the resulting HTTPS URL in Chrome, allow location access and use the browser menu to install/add to home screen. The service worker caches the app for subsequent offline use. The initial visit needs a network connection. Local file previews may not grant GPS permissions; use HTTPS for driving tests.
+
+## Use
+The initial reading is a labeled example, not live GPS. While parked, mount the phone, open the app and press Start GPS. The large number is minutes:seconds per 10 km at current GPS speed. Keep the app visible; screen wake lock is requested when supported and may be released by the browser or OS. If speed data is missing, stale or GPS position accuracy is poor, the display is blanked. The app does not infer speed from position changes. No route, ETA or posted speed limits are retrieved.
+
+This is an experimental supplementary display, not a substitute for the vehicle speedometer. Do not operate the phone while driving. Test while parked or as a passenger first. Not tested on a physical phone or in a moving vehicle.
