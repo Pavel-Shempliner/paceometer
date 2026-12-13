@@ -90,6 +90,34 @@
   font-size: clamp(16px, 4vw, 22px);
   font-variant-numeric: tabular-nums;
 }
+.drive-history {
+  padding-top: 8px;
+  border-top: 1px solid #33424a;
+  text-align: left;
+}
+.drive-history summary {
+  width: fit-content;
+  margin: 0 auto;
+  padding: 6px 10px;
+  font-size: 14px;
+  cursor: pointer;
+}
+.drive-history summary:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 2px;
+}
+.drive-history-list { margin: 0; padding: 0; list-style: none; }
+.drive-history-list li { border-bottom: 1px solid #33424a; padding: 10px 0; }
+.drive-history-list time { font-size: 14px; font-weight: 600; }
+.drive-history-list dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+  gap: 8px;
+  margin: 6px 0 0;
+}
+.drive-history-list dt { color: var(--muted); font-size: 12px; }
+.drive-history-list dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.history-message { margin: 6px 0; color: var(--muted); font-size: 13px; text-align: center; }
 @media (orientation: landscape) and (max-height: 600px) {
   .display {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -125,6 +153,12 @@
     <div><dt>Pace · per 10 km</dt><dd id="average-pace">—</dd></div>
   </dl>
 </section>
+<details class="drive-history" id="drive-history">
+  <summary>Drive history</summary>
+  <p class="history-message" id="history-message"></p>
+  <ul class="drive-history-list" id="history-list" role="list"></ul>
+</details>
+<p class="history-message" id="history-save-status" role="status" hidden></p>
 <footer>Set up while parked. Follow posted speed limits and road conditions. Not a replacement for your car’s speedometer.</footer>
 </main>
 <script>
@@ -134,6 +168,12 @@ const pace=el('pace'), speed=el('speed'), status=el('status'), notice=el('notice
 const paceNeedle = el('pace-needle');
 const averageSpeed = el('average-speed');
 const averagePace = el('average-pace');
+const historyPanel = el('drive-history');
+const historyList = el('history-list');
+const historyMessage = el('history-message');
+const historySaveStatus = el('history-save-status');
+const historyKeyPrefix = 'paceometer:drive:';
+const historyDateFormat = new Intl.DateTimeFormat(undefined, {dateStyle: 'medium', timeStyle: 'short'});
 const dialMinKmh = 30;
 const dialMaxKmh = 150;
 const dialSweepDegrees = 240;
@@ -141,11 +181,15 @@ const maxSampleGapMs = 6000;
 let drive = null;
 let active=false,watchId=null,wake=null,lastFix=0,session=0,timer=null,wakePending=false;
 
+function formatMinutesSeconds(seconds) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
 function formatPace(kmh) {
   if (kmh <= 0) return '—';
   const seconds = Math.round(36000 / kmh);
   if (!Number.isFinite(seconds)) return '—';
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  return formatMinutesSeconds(seconds);
 }
 
 function driveAverageKmh(drive) {
@@ -156,6 +200,81 @@ function displayDriveAverages() {
   const kmh = driveAverageKmh(drive);
   averageSpeed.textContent = kmh === null ? '—' : kmh.toFixed(1);
   averagePace.textContent = kmh === null ? '—' : formatPace(kmh);
+}
+
+function saveDrive({startedAt, sampledMs, distanceKm}) {
+  if (sampledMs <= 0 || distanceKm <= 0) return;
+  try {
+    // Separate keys let tabs save independent drives without overwriting one another.
+    const key = historyKeyPrefix + crypto.randomUUID();
+    localStorage.setItem(key, JSON.stringify({startedAt, sampledMs, distanceKm}));
+    historySaveStatus.hidden = true;
+  } catch {
+    historySaveStatus.textContent = 'This drive could not be saved on this device.';
+    historySaveStatus.hidden = false;
+  }
+  if (historyPanel.open) renderDriveHistory();
+}
+
+function readDriveHistory() {
+  const records = [];
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(historyKeyPrefix)) continue;
+    let record;
+    try {
+      record = JSON.parse(localStorage.getItem(key));
+    } catch {
+      continue;
+    }
+    if (record && Number.isFinite(record.startedAt) &&
+        Number.isFinite(new Date(record.startedAt).getTime()) && Number.isFinite(record.sampledMs) &&
+        record.sampledMs > 0 && Number.isFinite(record.distanceKm) && record.distanceKm > 0) {
+      records.push(record);
+    }
+  }
+  return records.sort((a, b) => b.startedAt - a.startedAt);
+}
+
+function createHistoryItem(record) {
+  const item = document.createElement('li');
+  const time = document.createElement('time');
+  const date = new Date(record.startedAt);
+  time.dateTime = date.toISOString();
+  time.textContent = historyDateFormat.format(date);
+  const stats = document.createElement('dl');
+  const kmh = driveAverageKmh(record);
+  const metrics = [
+    ['Avg speed · km/h', kmh.toFixed(1)],
+    ['Avg pace · per 10 km', formatPace(kmh)],
+    ['Tracked time · min:sec', formatMinutesSeconds(Math.round(record.sampledMs / 1000))],
+    ['Est. distance · km', record.distanceKm.toFixed(2)]
+  ];
+  for (const [label, value] of metrics) {
+    const stat = document.createElement('div');
+    const term = document.createElement('dt');
+    const description = document.createElement('dd');
+    term.textContent = label;
+    description.textContent = value;
+    stat.append(term, description);
+    stats.append(stat);
+  }
+  item.append(time, stats);
+  return item;
+}
+
+function renderDriveHistory() {
+  let records;
+  try {
+    records = readDriveHistory();
+  } catch {
+    historyList.replaceChildren();
+    historyMessage.hidden = false;
+    historyMessage.textContent = 'Drive history is unavailable in this browser.';
+    return;
+  }
+  historyMessage.hidden = records.length > 0;
+  historyMessage.textContent = 'No drives saved yet.';
+  historyList.replaceChildren(...records.map(createHistoryItem));
 }
 
 function addDriveSample(kmh, timestamp) {
@@ -215,13 +334,15 @@ async function keepAwake(){
   try{const lock=await navigator.wakeLock.request('screen');if(!active||current!==session){await lock.release();return;}wake=lock;lock.addEventListener('release',()=>{if(wake===lock)wake=null;});}catch{}finally{wakePending=false;}
 }
 function stop(message='GPS off',detail='Start GPS again while parked.'){
+  const completedDrive = active ? drive : null;
   active=false;session++;if(watchId!==null)navigator.geolocation.clearWatch(watchId);watchId=null;
   clearInterval(timer);timer=null;if(wake){const lock=wake;wake=null;lock.release().catch(()=>{});}
   document.body.classList.remove('live');action.textContent='Start GPS';unavailable(message,detail);
+  if (completedDrive) saveDrive(completedDrive);
 }
 function start(){
   if(!window.isSecureContext||!navigator.geolocation){unavailable('GPS unavailable','Open this app on an HTTPS website in a supported browser.');return;}
-  drive = {distanceKm: 0, sampledMs: 0, previousFix: null};
+  drive = {startedAt: Date.now(), distanceKm: 0, sampledMs: 0, previousFix: null};
   displayDriveAverages();
   active=true;const current=++session;document.body.classList.add('live');action.textContent='Stop GPS';unavailable('Acquiring GPS','Waiting for a valid speed reading.');
   try{watchId=navigator.geolocation.watchPosition(p=>{if(active&&current===session)onFix(p);},e=>{if(!active||current!==session)return;if(e.code===1){stop('Permission denied','Enable location access in your browser while parked.');}else unavailable('GPS unavailable','Waiting for location signal.');},{enableHighAccuracy:true,maximumAge:0,timeout:10000});}catch{stop('GPS unavailable','Check your browser location settings.');return;}
@@ -229,6 +350,14 @@ function start(){
 }
 display(90);
 action.addEventListener('click',()=>active?stop():start());
+historyPanel.addEventListener('toggle', () => {
+  if (historyPanel.open) renderDriveHistory();
+});
+window.addEventListener('storage', event => {
+  if (historyPanel.open && (event.key === null || event.key.startsWith(historyKeyPrefix))) {
+    renderDriveHistory();
+  }
+});
 document.addEventListener('visibilitychange',()=>{if(!active)return;if(document.visibilityState==='hidden'){unavailable('GPS paused','Waiting for the app to return to the foreground.');}else{keepAwake();}});
 window.addEventListener('pagehide',()=>{if(active)stop();});
 if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('./sw.js').catch(()=>{});
