@@ -40,8 +40,9 @@
   top: 15%;
   transform: translate(-50%, -50%) rotate(calc(-1 * var(--angle)));
   color: var(--muted);
-  font-size: clamp(12px, 3.6vw, 16px);
+  font-size: clamp(10px, 3.2vw, 14px);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .pace-dial-needle {
   position: absolute;
@@ -67,6 +68,28 @@
 }
 #pace { font-size: clamp(64px, 16vw, 106px); }
 .pace-reading { display: grid; gap: inherit; }
+.drive-averages {
+  padding-top: 8px;
+  border-top: 1px solid #33424a;
+}
+.drive-averages h2 {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+.drive-averages dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  margin: 0;
+}
+.drive-averages dt { color: var(--muted); font-size: 12px; }
+.drive-averages dd {
+  margin: 3px 0 0;
+  font-size: clamp(16px, 4vw, 22px);
+  font-variant-numeric: tabular-nums;
+}
 @media (orientation: landscape) and (max-height: 600px) {
   .display {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -83,11 +106,11 @@
 <div class="gauges"><section class="display">
 <div class="label">Pace · per 10 km</div>
 <div class="pace-dial" aria-hidden="true">
-  <div class="pace-dial-mark" style="--angle: -120deg"><span>≤4</span></div>
-  <div class="pace-dial-mark" style="--angle: -60deg"><span>6</span></div>
-  <div class="pace-dial-mark" style="--angle: 0deg"><span>8</span></div>
-  <div class="pace-dial-mark" style="--angle: 60deg"><span>10</span></div>
-  <div class="pace-dial-mark" style="--angle: 120deg"><span>12+</span></div>
+  <div class="pace-dial-mark" style="--angle: -120deg"><span>20+</span></div>
+  <div class="pace-dial-mark" style="--angle: -60deg"><span>10</span></div>
+  <div class="pace-dial-mark" style="--angle: 0deg"><span>6:40</span></div>
+  <div class="pace-dial-mark" style="--angle: 60deg"><span>5</span></div>
+  <div class="pace-dial-mark" style="--angle: 120deg"><span>≤4</span></div>
   <div class="pace-dial-needle" id="pace-needle" hidden></div>
 </div>
 <div class="pace-reading"><div id="pace">6:40</div><div class="label">min : sec</div></div>
@@ -95,6 +118,13 @@
 <section class="secondary"><div class="label">GPS speed</div><div id="speed">90 <span class="unit">km/h</span></div></section></div>
 <p class="note" id="notice">Example: 90 km/h. Start GPS while parked.</p>
 <button id="action" type="button">Start GPS</button>
+<section class="drive-averages" aria-labelledby="drive-averages-title">
+  <h2 id="drive-averages-title">Drive averages</h2>
+  <dl>
+    <div><dt>Speed · km/h</dt><dd id="average-speed">—</dd></div>
+    <div><dt>Pace · per 10 km</dt><dd id="average-pace">—</dd></div>
+  </dl>
+</section>
 <footer>Set up while parked. Follow posted speed limits and road conditions. Not a replacement for your car’s speedometer.</footer>
 </main>
 <script>
@@ -102,10 +132,46 @@
 const el=id=>document.getElementById(id);
 const pace=el('pace'), speed=el('speed'), status=el('status'), notice=el('notice'), action=el('action');
 const paceNeedle = el('pace-needle');
-const dialMinSeconds = 4 * 60;
-const dialMaxSeconds = 12 * 60;
+const averageSpeed = el('average-speed');
+const averagePace = el('average-pace');
+const dialMinKmh = 30;
+const dialMaxKmh = 150;
 const dialSweepDegrees = 240;
+const maxSampleGapMs = 6000;
+let drive = null;
 let active=false,watchId=null,wake=null,lastFix=0,session=0,timer=null,wakePending=false;
+
+function formatPace(kmh) {
+  if (kmh <= 0) return '—';
+  const seconds = Math.round(36000 / kmh);
+  if (!Number.isFinite(seconds)) return '—';
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+function driveAverageKmh(drive) {
+  return drive?.sampledMs ? drive.distanceKm * 3600000 / drive.sampledMs : null;
+}
+
+function displayDriveAverages() {
+  const kmh = driveAverageKmh(drive);
+  averageSpeed.textContent = kmh === null ? '—' : kmh.toFixed(1);
+  averagePace.textContent = kmh === null ? '—' : formatPace(kmh);
+}
+
+function addDriveSample(kmh, timestamp) {
+  const previous = drive.previousFix;
+  if (previous) {
+    const interval = timestamp - previous.timestamp;
+    if (interval <= 0) return;
+    if (interval <= maxSampleGapMs) {
+      // Estimate distance with the mean of the speeds at either end of the interval.
+      drive.distanceKm += (previous.kmh + kmh) / 2 * interval / 3600000;
+      drive.sampledMs += interval;
+    }
+  }
+  drive.previousFix = {kmh, timestamp};
+}
+
 function display(kmh){
   speed.innerHTML = `${kmh === null ? '—' : Math.round(kmh)} <span class="unit">km/h</span>`;
   paceNeedle.hidden = kmh === null || kmh < 3;
@@ -114,21 +180,33 @@ function display(kmh){
     return;
   }
 
-  const seconds = Math.round(36000 / kmh);
-  pace.textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+  pace.textContent = formatPace(kmh);
 
-  const dialSeconds = Math.min(dialMaxSeconds, Math.max(dialMinSeconds, seconds));
-  const dialFraction = (dialSeconds - dialMinSeconds) / (dialMaxSeconds - dialMinSeconds);
+  const dialKmh = Math.min(dialMaxKmh, Math.max(dialMinKmh, kmh));
+  const dialFraction = (dialKmh - dialMinKmh) / (dialMaxKmh - dialMinKmh);
   paceNeedle.style.setProperty('--needle-angle', `${(dialFraction - 0.5) * dialSweepDegrees}deg`);
 }
-function unavailable(message,detail='GPS speed unavailable.'){lastFix=0;display(null);status.textContent=message;notice.textContent=detail;}
+function unavailable(message, detail = 'GPS speed unavailable.') {
+  lastFix = 0;
+  if (drive) drive.previousFix = null;
+  display(null);
+  status.textContent = message;
+  notice.textContent = detail;
+}
 function onFix(position){
-  if(!active)return;
-  if(Date.now()-position.timestamp>8000){unavailable('GPS data stale');return;}
+  if(!active || document.visibilityState === 'hidden')return;
+  const timestamp = position.timestamp;
+  if(!Number.isFinite(timestamp) || Date.now()-timestamp>8000){unavailable('GPS data stale');return;}
   const {speed:ms,accuracy}=position.coords;
   if(typeof ms!=='number'||!Number.isFinite(ms)||ms<0){unavailable('No GPS speed','Your browser is not providing a speed reading.');return;}
   if(!Number.isFinite(accuracy)||accuracy>50){unavailable('Weak GPS signal');return;}
-  lastFix=Date.now();const kmh=ms*3.6;display(kmh);status.textContent='GPS active';
+  const kmh = ms * 3.6;
+  if (!Number.isFinite(kmh)) { unavailable('No GPS speed'); return; }
+  lastFix = Date.now();
+  addDriveSample(kmh, timestamp);
+  displayDriveAverages();
+  display(kmh);
+  status.textContent = 'GPS active';
   notice.textContent=kmh<3?'Stopped or moving slowly.':'Time for 10 km at your current speed.';
 }
 async function keepAwake(){
@@ -143,9 +221,11 @@ function stop(message='GPS off',detail='Start GPS again while parked.'){
 }
 function start(){
   if(!window.isSecureContext||!navigator.geolocation){unavailable('GPS unavailable','Open this app on an HTTPS website in a supported browser.');return;}
+  drive = {distanceKm: 0, sampledMs: 0, previousFix: null};
+  displayDriveAverages();
   active=true;const current=++session;document.body.classList.add('live');action.textContent='Stop GPS';unavailable('Acquiring GPS','Waiting for a valid speed reading.');
   try{watchId=navigator.geolocation.watchPosition(p=>{if(active&&current===session)onFix(p);},e=>{if(!active||current!==session)return;if(e.code===1){stop('Permission denied','Enable location access in your browser while parked.');}else unavailable('GPS unavailable','Waiting for location signal.');},{enableHighAccuracy:true,maximumAge:0,timeout:10000});}catch{stop('GPS unavailable','Check your browser location settings.');return;}
-  timer=setInterval(()=>{if(active&&lastFix&&Date.now()-lastFix>6000)unavailable('GPS data stale','Waiting for a fresh speed reading.');},1000);keepAwake();
+  timer=setInterval(()=>{if(active&&lastFix&&Date.now()-lastFix>maxSampleGapMs)unavailable('GPS data stale','Waiting for a fresh speed reading.');},1000);keepAwake();
 }
 display(90);
 action.addEventListener('click',()=>active?stop():start());
