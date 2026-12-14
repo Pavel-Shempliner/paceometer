@@ -11,6 +11,6 @@ Drive averages cover the current GPS session and stay visible when you press Sto
 
 ## Drive history
 
-Open **Drive history** to see completed drives, newest first. A drive is saved when its GPS session ends and it has a positive measured distance. Each entry shows the start time, average speed and pace, tracked time, and estimated distance. The history is available offline in the same browser. Clearing the site's data removes it.
+Open **Drive history** to see completed drives, newest first. A drive is saved when its GPS session ends and it has a positive measured distance. Each entry shows the start time, average speed and pace, tracked time, and estimated distance. To remove one entry, choose **Delete** on that drive and confirm. The history is available offline in the same browser. Clearing the site's data removes it.
 
 This is an experimental supplementary display, not a substitute for the vehicle speedometer. Do not operate the phone while driving. Test while parked or as a passenger first. Not tested on a physical phone or in a moving vehicle.
